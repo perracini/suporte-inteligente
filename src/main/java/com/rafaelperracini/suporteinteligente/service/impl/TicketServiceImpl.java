@@ -1,0 +1,144 @@
+package com.rafaelperracini.suporteinteligente.service.impl;
+
+import com.rafaelperracini.suporteinteligente.dto.TicketAnalisadoResponse;
+import com.rafaelperracini.suporteinteligente.dto.TicketRequest;
+import com.rafaelperracini.suporteinteligente.dto.TicketResponse;
+import com.rafaelperracini.suporteinteligente.entity.StatusTicket;
+import com.rafaelperracini.suporteinteligente.entity.TicketEntity;
+import com.rafaelperracini.suporteinteligente.gateway.TicketKafkaGateway;
+import com.rafaelperracini.suporteinteligente.repository.TicketRepository;
+import com.rafaelperracini.suporteinteligente.service.CategorizadorService;
+import com.rafaelperracini.suporteinteligente.service.ClassificadorUrgenciaService;
+import com.rafaelperracini.suporteinteligente.service.GeradorRespostaService;
+import com.rafaelperracini.suporteinteligente.service.TicketService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class TicketServiceImpl implements TicketService {
+
+    private static final Logger log = LoggerFactory.getLogger(TicketServiceImpl.class);
+
+    private final TicketRepository repository;
+    private final TicketKafkaGateway kafkaGateway;
+    private final ClassificadorUrgenciaService classificadorUrgencia;
+    private final CategorizadorService categorizador;
+    private final GeradorRespostaService geradorResposta;
+
+    public TicketServiceImpl(TicketRepository repository,
+                             TicketKafkaGateway kafkaGateway,
+                             ClassificadorUrgenciaService classificadorUrgencia,
+                             CategorizadorService categorizador,
+                             GeradorRespostaService geradorResposta) {
+        this.repository = repository;
+        this.kafkaGateway = kafkaGateway;
+        this.classificadorUrgencia = classificadorUrgencia;
+        this.categorizador = categorizador;
+        this.geradorResposta = geradorResposta;
+    }
+
+    @Override
+    public TicketResponse criar(TicketRequest request) {
+        String id = UUID.randomUUID().toString();
+
+        TicketEntity ticket = new TicketEntity(
+                id,
+                request.cliente(),
+                request.email(),
+                request.assunto(),
+                request.descricao(),
+                StatusTicket.PENDENTE,
+                LocalDateTime.now()
+        );
+
+        repository.save(ticket);
+        kafkaGateway.publicarTicket(ticket);
+
+        log.info("Ticket criado e enviado ao Kafka: {}", id);
+
+        return new TicketResponse(id, StatusTicket.PENDENTE.name(),
+                "Ticket enviado para analise. Consulte GET /api/tickets/" + id + " em alguns segundos.");
+    }
+
+    @Override
+    public void processar(String ticketId) {
+        TicketEntity ticket = repository.findById(ticketId)
+                .orElseThrow(() -> new RuntimeException("Ticket nao encontrado: " + ticketId));
+
+        ticket.setStatus(StatusTicket.ANALISANDO);
+        repository.save(ticket);
+        log.info("Ticket {} — iniciando analise com IA (3 estagios)...", ticketId);
+
+        try {
+            String urgencia = classificadorUrgencia.classificar(ticket.getAssunto(), ticket.getDescricao());
+            ticket.setUrgencia(urgencia);
+            log.info("Ticket {} — estagio 1/3 concluido: urgencia={}", ticketId, urgencia);
+
+            String categoria = categorizador.categorizar(ticket.getAssunto(), ticket.getDescricao());
+            ticket.setCategoria(categoria);
+            log.info("Ticket {} — estagio 2/3 concluido: categoria={}", ticketId, categoria);
+
+            String sugestao = geradorResposta.gerarResposta(
+                    ticket.getAssunto(), ticket.getDescricao(), urgencia, categoria);
+            ticket.setSugestaoResposta(sugestao);
+            log.info("Ticket {} — estagio 3/3 concluido: sugestao de resposta gerada", ticketId);
+
+            ticket.setStatus(StatusTicket.ANALISADO);
+            ticket.setAnalisadoEm(LocalDateTime.now());
+        } catch (Exception e) {
+            log.error("Ticket {} — erro na analise: {}", ticketId, e.getMessage());
+            ticket.setStatus(StatusTicket.ERRO);
+        }
+
+        repository.save(ticket);
+        kafkaGateway.publicarTicketAnalisado(ticket);
+    }
+
+    @Override
+    public TicketAnalisadoResponse buscarPorId(String id) {
+        TicketEntity ticket = repository.findById(id)
+                .orElseThrow(() -> new RuntimeException("Ticket nao encontrado: " + id));
+        return toResponse(ticket);
+    }
+
+    @Override
+    public List<TicketAnalisadoResponse> listarAnalisados(String urgencia, String categoria) {
+        List<TicketEntity> tickets;
+
+        if (urgencia != null && categoria != null) {
+            tickets = repository.findByStatusAndUrgencia(StatusTicket.ANALISADO, urgencia);
+            tickets = tickets.stream()
+                    .filter(t -> categoria.equalsIgnoreCase(t.getCategoria()))
+                    .toList();
+        } else if (urgencia != null) {
+            tickets = repository.findByStatusAndUrgencia(StatusTicket.ANALISADO, urgencia);
+        } else if (categoria != null) {
+            tickets = repository.findByStatusAndCategoria(StatusTicket.ANALISADO, categoria);
+        } else {
+            tickets = repository.findByStatus(StatusTicket.ANALISADO);
+        }
+
+        return tickets.stream().map(this::toResponse).toList();
+    }
+
+    private TicketAnalisadoResponse toResponse(TicketEntity ticket) {
+        return new TicketAnalisadoResponse(
+                ticket.getId(),
+                ticket.getCliente(),
+                ticket.getEmail(),
+                ticket.getAssunto(),
+                ticket.getDescricao(),
+                ticket.getStatus().name(),
+                ticket.getUrgencia(),
+                ticket.getCategoria(),
+                ticket.getSugestaoResposta(),
+                ticket.getCriadoEm(),
+                ticket.getAnalisadoEm()
+        );
+    }
+}
