@@ -1,5 +1,9 @@
 # Suporte Inteligente
 
+> **Projeto de portfolio** — arquitetura profissional com SOLID, testes, observabilidade,
+> resiliencia e documentacao OpenAPI. Desenvolvido para demonstrar dominio em integracao
+> Java + IA + mensageria em cenario realista.
+
 Pipeline inteligente de analise de tickets de suporte com IA. Recebe tickets via REST,
 processa assincronamente via Kafka e utiliza IA local (Ollama/Llama 3.2) para classificar
 urgencia, categorizar por departamento e sugerir respostas aos atendentes.
