@@ -18,6 +18,10 @@ urgencia, categorizar por departamento e sugerir respostas aos atendentes.
 - Semaphore-based Rate Limiter (limite de chamadas concorrentes)
 - SpringDoc OpenAPI / Swagger UI (documentacao interativa)
 - Bean Validation (jakarta.validation)
+- `@RestControllerAdvice` (tratamento global de erros com responses padronizados)
+- `@Transactional` (consistencia no processamento de tickets)
+- Paginacao com Spring Data (`Pageable`, `Page`)
+- Testes unitarios (Mockito + JUnit 5)
 - Maven (wrapper incluso)
 
 ## Como rodar
@@ -131,20 +135,36 @@ Retorna o ticket com os dados de analise (se ja concluida).
 }
 ```
 
-### GET /api/tickets/analisados — Listar tickets analisados
+### GET /api/tickets/analisados — Listar tickets analisados (paginado)
 
-Retorna todos os tickets ja analisados. Aceita filtros opcionais.
+Retorna tickets analisados com **paginacao**. Aceita filtros opcionais.
 
 **Parametros:**
 - `urgencia` (opcional): CRITICA, ALTA, MEDIA, BAIXA
 - `categoria` (opcional): FINANCEIRO, TECNICO, COMERCIAL, OUTROS
+- `page` (opcional, default 0): numero da pagina
+- `size` (opcional, default 20): itens por pagina
+- `sort` (opcional, default criadoEm): campo de ordenacao (ex: `criadoEm,desc`)
 
 **Exemplos:**
 ```
 GET /api/tickets/analisados
-GET /api/tickets/analisados?urgencia=CRITICA
-GET /api/tickets/analisados?categoria=FINANCEIRO
-GET /api/tickets/analisados?urgencia=ALTA&categoria=TECNICO
+GET /api/tickets/analisados?page=0&size=10
+GET /api/tickets/analisados?urgencia=CRITICA&page=0&size=5
+GET /api/tickets/analisados?categoria=FINANCEIRO&sort=criadoEm,desc
+```
+
+**Resposta paginada:**
+```json
+{
+  "content": [ { ... tickets ... } ],
+  "totalElements": 42,
+  "totalPages": 5,
+  "number": 0,
+  "size": 10,
+  "first": true,
+  "last": false
+}
 ```
 
 ### GET /api/metricas/ia — Metricas da IA
@@ -233,6 +253,50 @@ private final Semaphore semaphore = new Semaphore(2); // max 2 chamadas simultan
 
 ---
 
+## Conceito: Tratamento global de erros
+
+O `GlobalExceptionHandler` (`@RestControllerAdvice`) centraliza o tratamento de erros em toda a API,
+retornando sempre o mesmo formato de resposta (`ErrorResponse`):
+
+```json
+{
+  "timestamp": "2026-04-08T15:25:49",
+  "status": 404,
+  "mensagem": "Ticket nao encontrado: abc-123",
+  "path": "/api/tickets/abc-123"
+}
+```
+
+| Excecao | HTTP Status | Quando |
+|---|---|---|
+| `TicketNaoEncontradoException` | 404 | ID inexistente em GET ou processamento |
+| `MethodArgumentNotValidException` | 400 | Body do POST com campos invalidos |
+| `RateLimitExceededException` | 429 | Limite de chamadas simultaneas excedido |
+| `Exception` (generica) | 500 | Erro inesperado (logado com stack trace) |
+
+---
+
+## Conceito: Testes unitarios
+
+Os testes usam **Mockito** para isolar os services do gateway de IA e do repository:
+
+```
+Tests run: 17, Failures: 0, Errors: 0
+```
+
+| Classe de teste | O que valida |
+|---|---|
+| `ClassificadorUrgenciaServiceImplTest` | Extracao de CRITICA/ALTA/MEDIA/BAIXA da resposta da IA, fallback para MEDIA |
+| `CategorizadorServiceImplTest` | Extracao de FINANCEIRO/TECNICO/COMERCIAL/OUTROS, fallback para OUTROS |
+| `TicketServiceImplTest` | Criacao com status PENDENTE, processamento com 3 estagios, tratamento de erro da IA, busca por ID inexistente |
+
+Executar:
+```
+./mvnw test
+```
+
+---
+
 ## Estrutura do projeto
 
 ```
@@ -249,7 +313,8 @@ src/main/java/com/rafaelperracini/suporteinteligente/
 ├── dto/
 │   ├── TicketRequest.java                    # Input (record + @Schema + @Valid)
 │   ├── TicketResponse.java                   # Confirmacao de criacao
-│   └── TicketAnalisadoResponse.java          # Resultado completo da analise
+│   ├── TicketAnalisadoResponse.java          # Resultado completo da analise
+│   └── ErrorResponse.java                    # Resposta padronizada de erro
 ├── entity/
 │   ├── TicketEntity.java                     # JPA entity (tabela "tickets")
 │   └── StatusTicket.java                     # Enum (PENDENTE, ANALISANDO, ANALISADO, ERRO)
@@ -259,6 +324,9 @@ src/main/java/com/rafaelperracini/suporteinteligente/
 │   └── impl/
 │       ├── OllamaGatewayImpl.java           # Impl — ChatClient + retry + metricas
 │       └── TicketKafkaGatewayImpl.java      # Impl — KafkaTemplate + ObjectMapper
+├── exception/
+│   ├── TicketNaoEncontradoException.java    # Exception de negocio (404)
+│   └── GlobalExceptionHandler.java          # @RestControllerAdvice — tratamento global
 ├── kafka/
 │   └── TicketConsumer.java                   # Listener — deserializa e delega ao Service
 ├── repository/

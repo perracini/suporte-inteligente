@@ -11,12 +11,15 @@ import com.rafaelperracini.suporteinteligente.service.CategorizadorService;
 import com.rafaelperracini.suporteinteligente.service.ClassificadorUrgenciaService;
 import com.rafaelperracini.suporteinteligente.service.GeradorRespostaService;
 import com.rafaelperracini.suporteinteligente.service.TicketService;
+import com.rafaelperracini.suporteinteligente.exception.TicketNaoEncontradoException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -66,9 +69,10 @@ public class TicketServiceImpl implements TicketService {
     }
 
     @Override
+    @Transactional
     public void processar(String ticketId) {
         TicketEntity ticket = repository.findById(ticketId)
-                .orElseThrow(() -> new RuntimeException("Ticket nao encontrado: " + ticketId));
+                .orElseThrow(() -> new TicketNaoEncontradoException(ticketId));
 
         ticket.setStatus(StatusTicket.ANALISANDO);
         repository.save(ticket);
@@ -102,28 +106,26 @@ public class TicketServiceImpl implements TicketService {
     @Override
     public TicketAnalisadoResponse buscarPorId(String id) {
         TicketEntity ticket = repository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Ticket nao encontrado: " + id));
+                .orElseThrow(() -> new TicketNaoEncontradoException(id));
         return toResponse(ticket);
     }
 
     @Override
-    public List<TicketAnalisadoResponse> listarAnalisados(String urgencia, String categoria) {
-        List<TicketEntity> tickets;
+    public Page<TicketAnalisadoResponse> listarAnalisados(String urgencia, String categoria, Pageable pageable) {
+        Page<TicketEntity> tickets;
 
         if (urgencia != null && categoria != null) {
-            tickets = repository.findByStatusAndUrgencia(StatusTicket.ANALISADO, urgencia);
-            tickets = tickets.stream()
-                    .filter(t -> categoria.equalsIgnoreCase(t.getCategoria()))
-                    .toList();
+            tickets = repository.findByStatusAndUrgenciaAndCategoria(
+                    StatusTicket.ANALISADO, urgencia, categoria, pageable);
         } else if (urgencia != null) {
-            tickets = repository.findByStatusAndUrgencia(StatusTicket.ANALISADO, urgencia);
+            tickets = repository.findByStatusAndUrgencia(StatusTicket.ANALISADO, urgencia, pageable);
         } else if (categoria != null) {
-            tickets = repository.findByStatusAndCategoria(StatusTicket.ANALISADO, categoria);
+            tickets = repository.findByStatusAndCategoria(StatusTicket.ANALISADO, categoria, pageable);
         } else {
-            tickets = repository.findByStatus(StatusTicket.ANALISADO);
+            tickets = repository.findByStatus(StatusTicket.ANALISADO, pageable);
         }
 
-        return tickets.stream().map(this::toResponse).toList();
+        return tickets.map(this::toResponse);
     }
 
     private TicketAnalisadoResponse toResponse(TicketEntity ticket) {

@@ -9,6 +9,9 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,8 +21,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.List;
 
 @Tag(name = "Tickets", description = "Gestao de tickets de suporte com analise por IA")
 @RestController
@@ -53,15 +54,17 @@ public class TicketController {
     }
 
     @Operation(summary = "Listar tickets analisados",
-               description = "Retorna todos os tickets ja analisados pela IA. " +
-                       "Permite filtrar por urgencia e/ou categoria.")
-    @ApiResponse(responseCode = "200", description = "Lista de tickets analisados")
+               description = "Retorna tickets analisados pela IA com paginacao. " +
+                       "Permite filtrar por urgencia e/ou categoria. " +
+                       "Parametros de paginacao: page (default 0), size (default 20), sort (ex: criadoEm,desc).")
+    @ApiResponse(responseCode = "200", description = "Pagina de tickets analisados")
     @GetMapping("/analisados")
-    public List<TicketAnalisadoResponse> listarAnalisados(
+    public Page<TicketAnalisadoResponse> listarAnalisados(
             @Parameter(description = "Filtro por urgencia (CRITICA, ALTA, MEDIA, BAIXA)")
             @RequestParam(required = false) String urgencia,
             @Parameter(description = "Filtro por categoria (FINANCEIRO, TECNICO, COMERCIAL, OUTROS)")
-            @RequestParam(required = false) String categoria) {
-        return ticketService.listarAnalisados(urgencia, categoria);
+            @RequestParam(required = false) String categoria,
+            @PageableDefault(size = 20, sort = "criadoEm") Pageable pageable) {
+        return ticketService.listarAnalisados(urgencia, categoria, pageable);
     }
 }

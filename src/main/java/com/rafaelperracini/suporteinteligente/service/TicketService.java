@@ -3,8 +3,8 @@ package com.rafaelperracini.suporteinteligente.service;
 import com.rafaelperracini.suporteinteligente.dto.TicketAnalisadoResponse;
 import com.rafaelperracini.suporteinteligente.dto.TicketRequest;
 import com.rafaelperracini.suporteinteligente.dto.TicketResponse;
-
-import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 public interface TicketService {
 
@@ -14,5 +14,5 @@ public interface TicketService {
 
     TicketAnalisadoResponse buscarPorId(String id);
 
-    List<TicketAnalisadoResponse> listarAnalisados(String urgencia, String categoria);
+    Page<TicketAnalisadoResponse> listarAnalisados(String urgencia, String categoria, Pageable pageable);
 }
