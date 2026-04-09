@@ -18,9 +18,12 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 @Service
 public class TicketServiceImpl implements TicketService {
@@ -46,6 +49,7 @@ public class TicketServiceImpl implements TicketService {
     }
 
     @Override
+    @Transactional
     public TicketResponse criar(TicketRequest request) {
         String id = UUID.randomUUID().toString();
 
@@ -60,9 +64,12 @@ public class TicketServiceImpl implements TicketService {
         );
 
         repository.save(ticket);
-        kafkaGateway.publicarTicket(ticket);
 
-        log.info("Ticket criado e enviado ao Kafka: {}", id);
+        // Publica no Kafka APENAS apos o commit do banco — evita "evento fantasma"
+        // caso o commit falhe depois do publish.
+        publicarAposCommit(ticket, kafkaGateway::publicarTicket);
+
+        log.info("Ticket criado, publicacao no Kafka agendada para apos commit: {}", id);
 
         return new TicketResponse(id, StatusTicket.PENDENTE.name(),
                 "Ticket enviado para analise. Consulte GET /api/tickets/" + id + " em alguns segundos.");
@@ -100,7 +107,34 @@ public class TicketServiceImpl implements TicketService {
         }
 
         repository.save(ticket);
-        kafkaGateway.publicarTicketAnalisado(ticket);
+
+        // Publica no Kafka APENAS apos o commit do banco.
+        // Se o commit falhar, o evento nao e enviado e o ticket permanece em estado
+        // consistente (sem publicacao "fantasma" que nao reflita o banco).
+        publicarAposCommit(ticket, kafkaGateway::publicarTicketAnalisado);
+    }
+
+    /**
+     * Executa a publicacao no Kafka apenas apos o commit bem-sucedido da transacao atual.
+     *
+     * <p>Por que: quando o evento externo depende do estado persistido no banco,
+     * publicar antes do commit pode gerar "eventos fantasmas" — consumidores recebem
+     * um evento que nao corresponde a nenhum dado salvo (caso o commit falhe depois).
+     *
+     * <p>Se nao houver transacao ativa (ex.: testes unitarios ou chamadas fora de escopo
+     * transacional), publica imediatamente como fallback seguro.
+     */
+    private void publicarAposCommit(TicketEntity ticket, Consumer<TicketEntity> publisher) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    publisher.accept(ticket);
+                }
+            });
+        } else {
+            publisher.accept(ticket);
+        }
     }
 
     @Override
