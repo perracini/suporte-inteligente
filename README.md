@@ -280,13 +280,57 @@ retornando sempre o mesmo formato de resposta (`ErrorResponse`):
 
 ---
 
-## Conceito: Testes unitarios
+## Conceito: Contextos de transacao
 
-Os testes usam **Mockito** para isolar os services do gateway de IA e do repository:
+O metodo `processar()` do `TicketServiceImpl` **nao e `@Transactional`**. Ele executa em
+tres contextos distintos, propositalmente separados:
 
 ```
-Tests run: 17, Failures: 0, Errors: 0
+[TX curta 1 — REQUIRED]   marcar ticket como ANALISANDO  -> commit
+[sem TX]                  executar 3 chamadas a IA (30s) -> I/O externo
+[TX curta 2 — REQUIRED]   salvar resultado + afterCommit -> commit + publish Kafka
 ```
+
+**Por que nao usar um unico `@Transactional` no metodo inteiro:**
+
+- **Transacao longa segura connection do pool** — a IA local leva 10-30s, e com
+  `@Retryable` (3 tentativas com backoff) pode chegar a 40s por estagio. Dez tickets
+  paralelos esgotariam o HikariCP default (10 conexoes) e travariam toda a API.
+- **Status `ANALISANDO` nunca seria visivel** — dentro de uma unica transacao, os
+  dois `save()` sao vistos pelo banco apenas no commit final. O estado intermediario
+  morreria em memoria, nunca refletido em quem fizesse `GET /api/tickets/{id}`.
+- **Evento fantasma no Kafka** — publicar antes do commit permite que o consumidor
+  receba um evento que nao corresponde a dado persistido (caso o commit falhe depois).
+  Usamos `TransactionSynchronizationManager.registerSynchronization()` com callback
+  `afterCommit()` — o evento so sai depois do commit bem-sucedido.
+
+**Por que `TransactionTemplate` em vez de chamar metodos `@Transactional` separados:**
+
+`@Transactional` funciona via proxy AOP do Spring — chamadas entre metodos da mesma
+classe (self-invocation) nao passam pelo proxy e a anotacao e ignorada silenciosamente.
+`TransactionTemplate` e transacao programatica e evita esse problema sem precisar
+extrair logica para outro bean.
+
+**Onde `@Transactional` continua sendo usado:**
+
+- `criar()` — operacao simples com um unico `save()` + publicacao apos commit
+- `buscarPorId()`, `listarAnalisados()` — marcados como `@Transactional(readOnly = true)`
+  para otimizar sessoes de leitura do Hibernate
+
+---
+
+## Conceito: Testes unitarios + integracao
+
+O projeto tem **duas camadas de teste** com propositos distintos e complementares:
+
+```
+Tests run: 21, Failures: 0, Errors: 0
+```
+
+### Testes unitarios (17 testes — `service/impl/*Test.java`)
+
+Isolam cada classe de seus colaboradores via Mockito. Rapidos (milissegundos),
+nao sobem Spring, nao tocam Postgres nem Kafka.
 
 | Classe de teste | O que valida |
 |---|---|
@@ -294,9 +338,57 @@ Tests run: 17, Failures: 0, Errors: 0
 | `CategorizadorServiceImplTest` | Extracao de FINANCEIRO/TECNICO/COMERCIAL/OUTROS, fallback para OUTROS |
 | `TicketServiceImplTest` | Criacao com status PENDENTE, processamento com 3 estagios, tratamento de erro da IA, busca por ID inexistente |
 
+### Teste de integracao (4 testes — `integration/TicketFluxoCompletoIntegrationTest`)
+
+Sobe o contexto Spring completo (`@SpringBootTest` + `MockMvc`) com Postgres e
+Kafka embutidos. Mocka apenas o `OllamaGateway` (`@MockitoBean`) para nao depender
+do Ollama local no CI. Valida o fluxo real ponta a ponta:
+
+```
+POST /api/tickets -> HTTP 202
+   -> TicketKafkaGateway publica no topico "tickets"
+   -> TicketConsumer le o evento
+   -> TicketServiceImpl.processar() em 3 contextos transacionais
+   -> 3 chamadas ao OllamaGateway mockado
+   -> persistencia no Postgres
+   -> afterCommit publica em "tickets-analisados"
+GET /api/tickets/{id} -> HTTP 200 com status ANALISADO
+```
+
+O polling com Awaitility (`await().untilAsserted(...)`) aguarda o processamento
+assincrono do consumer Kafka.
+
+| Cenario | O que valida |
+|---|---|
+| `deveCriarProcessarEConsultarTicketComSucesso` | Fluxo completo: HTTP POST -> Kafka -> consumer -> 3 estagios IA -> DB -> HTTP GET |
+| `deveMarcarTicketComoErroQuandoIAFalha` | Resiliencia: IA lanca excecao -> ticket fica em ERRO sem quebrar |
+| `deveRetornar400QuandoPayloadInvalido` | Bean Validation + GlobalExceptionHandler |
+| `deveRetornar404QuandoTicketInexistente` | Excecao de negocio mapeada para 404 |
+
+### Unitarios vs. integracao — comparativo
+
+| Criterio | Unitario | Integracao |
+|---|---|---|
+| **Velocidade** | ~50ms por teste | ~10s por teste (setup do contexto) |
+| **Sobe Spring?** | Nao | Sim (`@SpringBootTest`) |
+| **Toca Postgres?** | Nao (repository mockado) | Sim (embedded) |
+| **Toca Kafka?** | Nao (gateway mockado) | Sim (embedded) |
+| **Mocka IA?** | Sim (gateway Mockito) | Sim (`@MockitoBean`) |
+| **O que valida bem** | Logica de extracao, branching, exceptions, edge cases | Serializacao JSON, AOP transacional, `@KafkaListener`, Bean Validation, handlers globais |
+| **O que *nao* valida** | Integracao entre camadas, serializacao, wiring do Spring | Casos extremos unitarios (custaria caro rodar um contexto por caso) |
+| **Quando quebra** | Mudou logica da classe | Mudou a "fiacao" do sistema ou algum contrato entre camadas |
+
+As duas camadas se complementam: unitarios cobrem a logica interna com velocidade,
+integracao cobre o wiring e os contratos entre componentes reais. **Nenhuma das duas
+sozinha e suficiente** — unitarios podem passar enquanto o sistema nao sobe (ex.:
+bean nao encontrado), e integracao e caro demais para cobrir todos os ramos de um
+metodo.
+
 Executar:
 ```
-./mvnw test
+./mvnw test                                              # tudo
+./mvnw test -Dtest='*ServiceImplTest'                    # so unitarios
+./mvnw test -Dtest='TicketFluxoCompletoIntegrationTest'  # so integracao
 ```
 
 ---

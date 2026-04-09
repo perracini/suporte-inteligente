@@ -11,12 +11,15 @@ import com.rafaelperracini.suporteinteligente.repository.TicketRepository;
 import com.rafaelperracini.suporteinteligente.service.CategorizadorService;
 import com.rafaelperracini.suporteinteligente.service.ClassificadorUrgenciaService;
 import com.rafaelperracini.suporteinteligente.service.GeradorRespostaService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -26,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -49,13 +53,25 @@ class TicketServiceImplTest {
     @Mock
     private GeradorRespostaService geradorResposta;
 
+    @Mock
+    private PlatformTransactionManager transactionManager;
+
     @InjectMocks
     private TicketServiceImpl service;
+
+    @BeforeEach
+    void stubCommonMocks() {
+        // TransactionTemplate usa este transactionManager: devolver um status dummy
+        // faz execute() apenas rodar o callback e "commitar" (no-op no mock).
+        // lenient() porque nem todos os testes (ex.: buscarPorId) passam pelo TransactionTemplate.
+        lenient().when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        // save() devolve a propria entidade, igual o comportamento real do Spring Data JPA.
+        lenient().when(repository.save(any(TicketEntity.class))).thenAnswer(i -> i.getArgument(0));
+    }
 
     @Test
     void deveCriarTicketComStatusPendente() {
         TicketRequest request = new TicketRequest("Maria", "maria@email.com", "Bug", "Sistema travou");
-        when(repository.save(any())).thenAnswer(i -> i.getArgument(0));
 
         TicketResponse response = service.criar(request);
 

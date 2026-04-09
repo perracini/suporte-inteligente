@@ -17,9 +17,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -35,17 +37,20 @@ public class TicketServiceImpl implements TicketService {
     private final ClassificadorUrgenciaService classificadorUrgencia;
     private final CategorizadorService categorizador;
     private final GeradorRespostaService geradorResposta;
+    private final TransactionTemplate transactionTemplate;
 
     public TicketServiceImpl(TicketRepository repository,
                              TicketKafkaGateway kafkaGateway,
                              ClassificadorUrgenciaService classificadorUrgencia,
                              CategorizadorService categorizador,
-                             GeradorRespostaService geradorResposta) {
+                             GeradorRespostaService geradorResposta,
+                             PlatformTransactionManager transactionManager) {
         this.repository = repository;
         this.kafkaGateway = kafkaGateway;
         this.classificadorUrgencia = classificadorUrgencia;
         this.categorizador = categorizador;
         this.geradorResposta = geradorResposta;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     @Override
@@ -75,43 +80,87 @@ public class TicketServiceImpl implements TicketService {
                 "Ticket enviado para analise. Consulte GET /api/tickets/" + id + " em alguns segundos.");
     }
 
+    /**
+     * Processa um ticket em TRES contextos distintos, intencionalmente separados:
+     *
+     * <ol>
+     *   <li><b>TX curta</b> — marca o ticket como ANALISANDO e commita.
+     *       Isso libera a connection do pool e torna o status visivel para outros leitores.</li>
+     *   <li><b>Fora de transacao</b> — executa as 3 chamadas a IA (I/O externo de ate ~30s).
+     *       NADA de banco aqui: manter a transacao aberta durante I/O externo segura connections e
+     *       mata o pool sob carga.</li>
+     *   <li><b>TX curta</b> — persiste o resultado e agenda a publicacao no Kafka via afterCommit.</li>
+     * </ol>
+     *
+     * <p>Por que nao usar um unico {@code @Transactional} no metodo inteiro:
+     * <ul>
+     *   <li>Transacao longa (30s+) segura connection do pool — 10 tickets paralelos esgotam o HikariCP default.</li>
+     *   <li>O status ANALISANDO nunca seria visivel: dentro de uma unica transacao, os dois
+     *       {@code save()} sao vistos pelo banco apenas no commit final (so o ultimo estado).</li>
+     *   <li>Retry de 3x por estagio com backoff pode chegar a 40s com a transacao aberta.</li>
+     * </ul>
+     *
+     * <p>Por que nao chamar metodos {@code @Transactional} separados na mesma classe:
+     * {@code @Transactional} funciona via proxy AOP do Spring — chamadas internas (self-invocation)
+     * nao passam pelo proxy e a anotacao e ignorada. {@link TransactionTemplate} e programatica
+     * e evita esse problema sem precisar extrair logica para outro bean.
+     */
     @Override
-    @Transactional
     public void processar(String ticketId) {
-        TicketEntity ticket = repository.findById(ticketId)
-                .orElseThrow(() -> new TicketNaoEncontradoException(ticketId));
+        // Contexto 1: TX curta para marcar como ANALISANDO e liberar o pool
+        TicketEntity ticket = transactionTemplate.execute(status -> {
+            TicketEntity t = repository.findById(ticketId)
+                    .orElseThrow(() -> new TicketNaoEncontradoException(ticketId));
+            t.setStatus(StatusTicket.ANALISANDO);
+            return repository.save(t);
+        });
 
-        ticket.setStatus(StatusTicket.ANALISANDO);
-        repository.save(ticket);
-        log.info("Ticket {} — iniciando analise com IA (3 estagios)...", ticketId);
+        log.info("Ticket {} — iniciando analise com IA (3 estagios) fora de transacao...", ticketId);
+
+        // Contexto 2: SEM transacao — I/O externo (chamadas a IA)
+        String urgencia = null;
+        String categoria = null;
+        String sugestao = null;
+        boolean erro = false;
 
         try {
-            String urgencia = classificadorUrgencia.classificar(ticket.getAssunto(), ticket.getDescricao());
-            ticket.setUrgencia(urgencia);
+            urgencia = classificadorUrgencia.classificar(ticket.getAssunto(), ticket.getDescricao());
             log.info("Ticket {} — estagio 1/3 concluido: urgencia={}", ticketId, urgencia);
 
-            String categoria = categorizador.categorizar(ticket.getAssunto(), ticket.getDescricao());
-            ticket.setCategoria(categoria);
+            categoria = categorizador.categorizar(ticket.getAssunto(), ticket.getDescricao());
             log.info("Ticket {} — estagio 2/3 concluido: categoria={}", ticketId, categoria);
 
-            String sugestao = geradorResposta.gerarResposta(
+            sugestao = geradorResposta.gerarResposta(
                     ticket.getAssunto(), ticket.getDescricao(), urgencia, categoria);
-            ticket.setSugestaoResposta(sugestao);
             log.info("Ticket {} — estagio 3/3 concluido: sugestao de resposta gerada", ticketId);
-
-            ticket.setStatus(StatusTicket.ANALISADO);
-            ticket.setAnalisadoEm(LocalDateTime.now());
         } catch (Exception e) {
             log.error("Ticket {} — erro na analise: {}", ticketId, e.getMessage());
-            ticket.setStatus(StatusTicket.ERRO);
+            erro = true;
         }
 
-        repository.save(ticket);
+        // Contexto 3: TX curta para persistir o resultado e agendar publish apos commit
+        final String urgenciaFinal = urgencia;
+        final String categoriaFinal = categoria;
+        final String sugestaoFinal = sugestao;
+        final boolean erroFinal = erro;
 
-        // Publica no Kafka APENAS apos o commit do banco.
-        // Se o commit falhar, o evento nao e enviado e o ticket permanece em estado
-        // consistente (sem publicacao "fantasma" que nao reflita o banco).
-        publicarAposCommit(ticket, kafkaGateway::publicarTicketAnalisado);
+        transactionTemplate.executeWithoutResult(status -> {
+            TicketEntity t = repository.findById(ticketId)
+                    .orElseThrow(() -> new TicketNaoEncontradoException(ticketId));
+
+            if (erroFinal) {
+                t.setStatus(StatusTicket.ERRO);
+            } else {
+                t.setUrgencia(urgenciaFinal);
+                t.setCategoria(categoriaFinal);
+                t.setSugestaoResposta(sugestaoFinal);
+                t.setStatus(StatusTicket.ANALISADO);
+                t.setAnalisadoEm(LocalDateTime.now());
+            }
+
+            TicketEntity salvo = repository.save(t);
+            publicarAposCommit(salvo, kafkaGateway::publicarTicketAnalisado);
+        });
     }
 
     /**
@@ -138,6 +187,7 @@ public class TicketServiceImpl implements TicketService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public TicketAnalisadoResponse buscarPorId(String id) {
         TicketEntity ticket = repository.findById(id)
                 .orElseThrow(() -> new TicketNaoEncontradoException(id));
@@ -145,6 +195,7 @@ public class TicketServiceImpl implements TicketService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public Page<TicketAnalisadoResponse> listarAnalisados(String urgencia, String categoria, Pageable pageable) {
         Page<TicketEntity> tickets;
 
