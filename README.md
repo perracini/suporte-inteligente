@@ -1,5 +1,7 @@
 # Suporte Inteligente
 
+[![CI](https://github.com/perracini/suporte-inteligente/actions/workflows/ci.yml/badge.svg)](https://github.com/perracini/suporte-inteligente/actions/workflows/ci.yml)
+
 > **Projeto de portfolio** — arquitetura profissional com SOLID, testes, observabilidade,
 > resiliencia e documentacao OpenAPI. Desenvolvido para demonstrar dominio em integracao
 > Java + IA + mensageria em cenario realista.
@@ -8,7 +10,54 @@ Pipeline inteligente de analise de tickets de suporte com IA. Recebe tickets via
 processa assincronamente via Kafka e utiliza IA local (Ollama/Llama 3.2) para classificar
 urgencia, categorizar por departamento e sugerir respostas aos atendentes.
 
-**Sem Docker.** Kafka e PostgreSQL sobem automaticamente com a aplicacao (embarcados).
+**Sem Docker por padrao.** Kafka e PostgreSQL sobem automaticamente com a aplicacao (embarcados).
+Existe um `Dockerfile` e `docker-compose.yml` opcionais para quem preferir containerizar —
+veja a secao [Docker (opcional)](#docker-opcional) mais abaixo.
+
+## Demo
+
+### Swagger UI
+
+![Swagger UI](docs/screenshots/swagger.png)
+
+> Documentacao interativa com todos os endpoints, schemas e exemplos. Acesse em
+> `http://localhost:8083/swagger-ui.html` com a aplicacao rodando.
+
+### Fluxo real (curl)
+
+```bash
+# 1. Cria um ticket (HTTP 202 — retorna imediato)
+$ curl -sS -X POST http://localhost:8083/api/tickets \
+    -H "Content-Type: application/json" \
+    -d '{"cliente":"Maria Silva","email":"maria@email.com","assunto":"Sistema fora do ar","descricao":"O sistema principal caiu e todos os usuarios estao sem acesso. Impacto total na operacao."}'
+
+{
+  "id": "f7d4e8c1-2b3a-4f5e-9d6a-1c2b3a4f5e6d",
+  "status": "PENDENTE",
+  "info": "Ticket enviado para analise. Consulte GET /api/tickets/{id} em alguns segundos."
+}
+
+# 2. Aguarda ~30s para o pipeline de 3 estagios da IA rodar...
+
+# 3. Consulta o resultado (ja analisado)
+$ curl -sS http://localhost:8083/api/tickets/f7d4e8c1-2b3a-4f5e-9d6a-1c2b3a4f5e6d
+
+{
+  "id": "f7d4e8c1-2b3a-4f5e-9d6a-1c2b3a4f5e6d",
+  "cliente": "Maria Silva",
+  "assunto": "Sistema fora do ar",
+  "status": "ANALISADO",
+  "urgencia": "CRITICA",
+  "categoria": "TECNICO",
+  "sugestaoResposta": "Ola Maria, recebemos seu ticket sobre o sistema fora do ar e classificamos como prioridade maxima. Nossa equipe tecnica ja foi acionada e estamos trabalhando na recuperacao do servico. Retornaremos com atualizacoes em breve.",
+  "criadoEm": "2026-04-09T10:12:45",
+  "analisadoEm": "2026-04-09T10:13:18"
+}
+```
+
+![GIF do fluxo completo](docs/screenshots/demo.gif)
+
+---
 
 ## Stack
 
@@ -390,6 +439,60 @@ Executar:
 ./mvnw test -Dtest='*ServiceImplTest'                    # so unitarios
 ./mvnw test -Dtest='TicketFluxoCompletoIntegrationTest'  # so integracao
 ```
+
+---
+
+## CI/CD (GitHub Actions)
+
+O projeto tem um pipeline de CI em [.github/workflows/ci.yml](.github/workflows/ci.yml) que roda
+automaticamente a cada push no `master` e a cada pull request aberto contra `master`:
+
+```yaml
+- Checkout do repositorio
+- Setup JDK 17 Temurin + cache do ~/.m2
+- ./mvnw test  (rodando os 21 testes, incluindo integracao com Kafka e Postgres embutidos)
+- Upload dos surefire-reports em caso de falha (para debug)
+```
+
+O badge no topo do README reflete o estado da ultima build no `master`. Quando
+o pipeline quebra, o commit aparece com um X vermelho no GitHub e o badge muda
+para "failing".
+
+**Por que isso importa:** os testes de integracao sobem Postgres e Kafka de
+verdade (mesmo que embutidos). Isso significa que o CI nao esta apenas
+compilando — esta validando o fluxo real HTTP -> Kafka -> consumer -> persistencia,
+com `@KafkaListener`, `@Transactional`, serializacao JSON e Bean Validation, a
+cada commit. Se algum dos contratos entre camadas quebra, o pipeline pega antes
+de bater no merge.
+
+**Sem secrets necessarios:** como toda infraestrutura e embutida e a IA e
+mockada nos testes via `@MockitoBean`, o pipeline roda 100% offline e
+reprodutivel, sem dependencia de API keys ou servicos externos.
+
+---
+
+## Docker (opcional)
+
+O projeto roda **sem Docker** por padrao — Kafka e Postgres sao embutidos, entao
+`./mvnw spring-boot:run` e tudo que voce precisa. O Dockerfile e o docker-compose.yml
+estao aqui como **referencia opcional** para demonstrar:
+
+1. **Containerizacao multi-stage** — build com Maven + runtime com JRE slim, imagem final pequena
+2. **Boas praticas** — usuario nao-root, cache de dependencias via `dependency:go-offline`
+3. **A escolha de embedded foi consciente** — o compose mostra em comentarios como
+   seria "quebrar" a infraestrutura em servicos separados (postgres/kafka/ollama containers)
+   se o projeto fosse para producao real
+
+**Rodar com Docker:**
+```bash
+docker compose up --build
+# App disponivel em http://localhost:8083
+```
+
+Ao rodar containerizado, Kafka e Postgres continuam embutidos no mesmo container
+(sao iniciados no main do Spring). Para quebrar em servicos desacoplados
+"de verdade", basta descomentar os servicos no `docker-compose.yml` e remover
+as classes `EmbeddedKafkaConfig` e `DatabaseConfig` — o restante do codigo nao muda.
 
 ---
 

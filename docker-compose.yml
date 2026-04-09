@@ -1,0 +1,76 @@
+# -----------------------------------------------------------------------------
+# docker-compose.yml — suporte-inteligente
+#
+# Este compose e OPCIONAL e serve principalmente como referencia.
+#
+# O projeto foi desenhado para rodar "sem Docker" — Kafka e Postgres sobem
+# embutidos no proprio processo Spring (vide EmbeddedKafkaConfig.java e
+# DatabaseConfig.java). Isso e deliberado: torna o projeto auto-contido para
+# fins de portfolio/estudo, sem exigir que o avaliador configure infraestrutura.
+#
+# Se voce quiser rodar containerizado mesmo assim, existem duas opcoes:
+#
+# OPCAO A (padrao aqui) — app containerizada + embedded:
+#   docker compose up app
+#   Mesma experiencia do ./mvnw spring-boot:run, so que dentro de um container.
+#
+# OPCAO B — servicos desacoplados (simulando producao):
+#   Descomente os servicos postgres/kafka/ollama abaixo, remova as classes
+#   EmbeddedKafkaConfig e DatabaseConfig do projeto, e aponte o application.yml
+#   para os hosts dos containers. E o caminho que voce seguiria em producao real.
+#
+# A intencao aqui e mostrar que a escolha de embedded foi consciente e que
+# a aplicacao poderia ser containerizada "de verdade" com mudancas minimas.
+# -----------------------------------------------------------------------------
+
+services:
+  app:
+    build: .
+    image: suporte-inteligente:latest
+    container_name: suporte-inteligente
+    ports:
+      - "8083:8083"  # HTTP (API + Swagger)
+    environment:
+      # Em producao real, apontaria para postgres e kafka containers
+      # SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/suporte
+      # SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # SPRING_AI_OLLAMA_BASE_URL: http://ollama:11434
+      JAVA_OPTS: "-Xms512m -Xmx1g"
+
+  # -----------------------------------------------------------------------------
+  # Servicos abaixo comentados — referencia para "Opcao B" descrita no topo.
+  # -----------------------------------------------------------------------------
+  #
+  # postgres:
+  #   image: postgres:16-alpine
+  #   environment:
+  #     POSTGRES_DB: suporte
+  #     POSTGRES_USER: suporte
+  #     POSTGRES_PASSWORD: suporte
+  #   ports:
+  #     - "5432:5432"
+  #   volumes:
+  #     - postgres-data:/var/lib/postgresql/data
+  #
+  # kafka:
+  #   image: bitnami/kafka:3.9
+  #   environment:
+  #     KAFKA_CFG_NODE_ID: 0
+  #     KAFKA_CFG_PROCESS_ROLES: controller,broker
+  #     KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+  #     KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+  #     KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+  #     KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  #   ports:
+  #     - "9092:9092"
+  #
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   ports:
+  #     - "11434:11434"
+  #   volumes:
+  #     - ollama-data:/root/.ollama
+  #
+# volumes:
+#   postgres-data:
+#   ollama-data:
