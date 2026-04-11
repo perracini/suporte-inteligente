@@ -11,10 +11,10 @@ import com.rafaelperracini.suporteinteligente.repository.TicketRepository;
 import com.rafaelperracini.suporteinteligente.service.CategorizadorService;
 import com.rafaelperracini.suporteinteligente.service.ClassificadorUrgenciaService;
 import com.rafaelperracini.suporteinteligente.service.GeradorRespostaService;
+import com.rafaelperracini.suporteinteligente.service.PublicadorAposCommit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -23,14 +23,15 @@ import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.time.LocalDateTime;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -56,6 +57,9 @@ class TicketServiceImplTest {
     @Mock
     private PlatformTransactionManager transactionManager;
 
+    @Mock
+    private PublicadorAposCommit publicadorAposCommit;
+
     @InjectMocks
     private TicketServiceImpl service;
 
@@ -67,6 +71,15 @@ class TicketServiceImplTest {
         lenient().when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         // save() devolve a propria entidade, igual o comportamento real do Spring Data JPA.
         lenient().when(repository.save(any(TicketEntity.class))).thenAnswer(i -> i.getArgument(0));
+        // PublicadorAposCommit em teste: simula o "afterCommit" rodando o consumer
+        // imediatamente, ja que nao ha transacao real para commitar. Lenient porque
+        // testes que nao chamam criar/processar nao passam por aqui.
+        lenient().doAnswer(invocation -> {
+            Object evento = invocation.getArgument(0);
+            Consumer<Object> publisher = invocation.getArgument(1);
+            publisher.accept(evento);
+            return null;
+        }).when(publicadorAposCommit).executar(any(), any());
     }
 
     @Test

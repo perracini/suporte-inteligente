@@ -7,11 +7,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.stream.Collectors;
 
 @RestControllerAdvice
@@ -23,6 +28,34 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ErrorResponse> handleTicketNaoEncontrado(
             TicketNaoEncontradoException e, HttpServletRequest request) {
         return buildResponse(HttpStatus.NOT_FOUND, e.getMessage(), request);
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ErrorResponse> handleRecursoNaoEncontrado(
+            NoResourceFoundException e, HttpServletRequest request) {
+        return buildResponse(HttpStatus.NOT_FOUND,
+                "Recurso nao encontrado: " + request.getRequestURI(), request);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ErrorResponse> handleMetodoNaoSuportado(
+            HttpRequestMethodNotSupportedException e, HttpServletRequest request) {
+        return buildResponse(HttpStatus.METHOD_NOT_ALLOWED,
+                "Metodo " + e.getMethod() + " nao suportado para " + request.getRequestURI(), request);
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ErrorResponse> handleRequisicaoMalFormatada(
+            HttpMessageNotReadableException e, HttpServletRequest request) {
+        return buildResponse(HttpStatus.BAD_REQUEST,
+                "Requisicao mal formatada: verifique o JSON enviado", request);
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ErrorResponse> handleParametroInvalido(
+            MethodArgumentTypeMismatchException e, HttpServletRequest request) {
+        return buildResponse(HttpStatus.BAD_REQUEST,
+                "Parametro invalido: '" + e.getName() + "' deve ser do tipo " + e.getRequiredType().getSimpleName(), request);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -51,7 +84,7 @@ public class GlobalExceptionHandler {
     private ResponseEntity<ErrorResponse> buildResponse(
             HttpStatus status, String mensagem, HttpServletRequest request) {
         ErrorResponse error = new ErrorResponse(
-                LocalDateTime.now(), status.value(), mensagem, request.getRequestURI());
+                LocalDateTime.now().truncatedTo(ChronoUnit.MILLIS), status.value(), mensagem, request.getRequestURI());
         return ResponseEntity.status(status).body(error);
     }
 }

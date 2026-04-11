@@ -1,5 +1,6 @@
 package com.rafaelperracini.suporteinteligente.dto;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.LocalDateTime;
@@ -34,9 +35,11 @@ public record TicketAnalisadoResponse(
         @Schema(description = "Sugestao de resposta gerada pela IA")
         String sugestaoResposta,
 
-        @Schema(description = "Data de criacao do ticket")
+        @Schema(description = "Data de criacao do ticket", example = "2026-04-10T14:30:00.123")
+        @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss.SSS")
         LocalDateTime criadoEm,
 
-        @Schema(description = "Data em que a analise foi concluida")
+        @Schema(description = "Data em que a analise foi concluida", example = "2026-04-10T14:30:15.456")
+        @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss.SSS")
         LocalDateTime analisadoEm
 ) {}
